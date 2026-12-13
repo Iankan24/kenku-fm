@@ -10,10 +10,14 @@ export class BrowserViewManagerMain {
   window: BrowserWindow;
   views: Record<number, WebContentsView>;
   topView: WebContentsView;
+  hiddenViews: Set<number>;
+  hibernatedUrls: Record<number, string>;
 
   constructor(window: BrowserWindow) {
     this.window = window;
     this.views = {};
+    this.hiddenViews = new Set();
+    this.hibernatedUrls = {};
 
     ipcMain.on(
       "BROWSER_VIEW_CREATE_BROWSER_VIEW",
@@ -37,6 +41,7 @@ export class BrowserViewManagerMain {
     ipcMain.on("BROWSER_VIEW_GO_FORWARD", this._handleGoForward);
     ipcMain.on("BROWSER_VIEW_GO_BACK", this._handleGoBack);
     ipcMain.on("BROWSER_VIEW_RELOAD", this._handleReload);
+    ipcMain.handle("HIBERNATE_INACTIVE_TABS", this._handleHibernateInactive);
 
     this.window.on("resize", this._resizeListener);
   }
@@ -64,6 +69,7 @@ export class BrowserViewManagerMain {
     ipcMain.off("BROWSER_VIEW_GO_FORWARD", this._handleGoForward);
     ipcMain.off("BROWSER_VIEW_GO_BACK", this._handleGoBack);
     ipcMain.off("BROWSER_VIEW_RELOAD", this._handleReload);
+    ipcMain.removeHandler("HIBERNATE_INACTIVE_TABS");
 
     this.window.off("resize", this._resizeListener);
     this.removeAllBrowserViews();
@@ -159,6 +165,8 @@ export class BrowserViewManagerMain {
 
   _handleReload = (_: Electron.IpcMainEvent, id: number) => this.reload(id);
 
+  _handleHibernateInactive = () => this.hibernateInactiveTabs();
+
   /**
    * Create a new browser view and attach it to the current window
    * @param url Initial URL
@@ -176,6 +184,7 @@ export class BrowserViewManagerMain {
     const view = new WebContentsView({
       webPreferences: {
         preload,
+        backgroundThrottling: false,
       },
     });
     this.window.contentView.addChildView(view);
@@ -211,6 +220,8 @@ export class BrowserViewManagerMain {
       this.window.contentView.removeChildView(this.views[id]);
       (this.views[id].webContents as any).destroy();
       delete this.views[id];
+      this.hiddenViews.delete(id);
+      delete this.hibernatedUrls[id];
     }
   }
 
@@ -222,6 +233,8 @@ export class BrowserViewManagerMain {
       this.topView = undefined;
       delete this.views[id];
     }
+    this.hiddenViews.clear();
+    this.hibernatedUrls = {};
   }
 
   hideBrowserView(id: number) {
@@ -230,14 +243,46 @@ export class BrowserViewManagerMain {
         this.topView = undefined;
       }
       this.window.contentView.removeChildView(this.views[id]);
+      this.hiddenViews.add(id);
     }
   }
 
   showBrowserView(id: number) {
     if (this.views[id]) {
+      this.hiddenViews.delete(id);
+      if (this.hibernatedUrls[id]) {
+        const url = this.hibernatedUrls[id];
+        delete this.hibernatedUrls[id];
+        this.loadURL(id, url);
+      }
       this.window.contentView.addChildView(this.views[id]);
       this.topView = this.views[id];
     }
+  }
+
+  /**
+   * Unload hidden browser views that are not playing audio to reclaim RAM.
+   * Built-in player views and audible tabs are kept alive.
+   */
+  hibernateInactiveTabs(): number {
+    let hibernated = 0;
+    for (const idStr of Object.keys(this.views)) {
+      const id = Number(idStr);
+      if (!this.hiddenViews.has(id) || this.hibernatedUrls[id]) {
+        continue;
+      }
+      const view = this.views[id];
+      const wc = view.webContents;
+      const currentUrl = wc.getURL();
+      const isPlayer =
+        currentUrl.includes("player_window") || currentUrl.startsWith("file://");
+      if (!isPlayer && currentUrl && currentUrl !== "about:blank" && !wc.isCurrentlyAudible()) {
+        this.hibernatedUrls[id] = currentUrl;
+        wc.loadURL("about:blank").catch(() => {});
+        hibernated++;
+      }
+    }
+    return hibernated;
   }
 
   setBrowserViewBounds(

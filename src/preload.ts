@@ -170,6 +170,22 @@ const api = {
   clearCache: () => {
     return ipcRenderer.invoke("CLEAR_CACHE");
   },
+  getMemoryUsage: (): Promise<{ totalMB: number; processCount: number }> => {
+    return ipcRenderer.invoke("GET_MEMORY_USAGE");
+  },
+  freeMemory: async (): Promise<{ hibernated: number }> => {
+    const [hibernated] = await Promise.all([
+      ipcRenderer.invoke("HIBERNATE_INACTIVE_TABS"),
+      ipcRenderer.invoke("FREE_MEMORY"),
+    ]);
+    return { hibernated };
+  },
+  getMemoryLimit: (): number => {
+    return ipcRenderer.sendSync("GET_MEMORY_LIMIT");
+  },
+  setMemoryLimit: (limitMB: number) => {
+    ipcRenderer.send("SET_MEMORY_LIMIT", limitMB);
+  },
   platform: ipcRenderer.sendSync("GET_PLATFORM") as string,
   version: ipcRenderer.sendSync("GET_VERSION") as string,
 };

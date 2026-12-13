@@ -278,6 +278,100 @@ export function Settings({ open, onClose }: SettingsProps) {
     setClearingCache(false);
   }
 
+  const [memoryUsage, setMemoryUsage] = useState<{
+    totalMB: number;
+    processCount: number;
+  } | null>(null);
+  const [memoryLimit, setMemoryLimitState] = useState<number>(() =>
+    window.kenku.getMemoryLimit(),
+  );
+  const [memoryLimitChanged, setMemoryLimitChanged] = useState(false);
+  const [freeingMemory, setFreeingMemory] = useState(false);
+  const [freeMemoryNote, setFreeMemoryNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    const refresh = () => {
+      window.kenku.getMemoryUsage().then((usage) => {
+        if (active) setMemoryUsage(usage);
+      });
+    };
+    refresh();
+    const interval = setInterval(refresh, 2000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [open]);
+
+  function handleMemoryLimitChange(event: SelectChangeEvent) {
+    const limit = Number(event.target.value);
+    setMemoryLimitState(limit);
+    window.kenku.setMemoryLimit(limit);
+    setMemoryLimitChanged(true);
+  }
+
+  async function handleFreeMemory() {
+    setFreeingMemory(true);
+    setFreeMemoryNote(null);
+    const { hibernated } = await window.kenku.freeMemory();
+    const usage = await window.kenku.getMemoryUsage();
+    setMemoryUsage(usage);
+    setFreeingMemory(false);
+    setFreeMemoryNote(
+      hibernated > 0
+        ? `Hibernated ${hibernated} silent tab${hibernated > 1 ? "s" : ""}`
+        : "Cache cleared",
+    );
+  }
+
+  const memorySettings = (
+    <Stack spacing={1}>
+      {memoryUsage && (
+        <Typography variant="caption" color="text.secondary">
+          RAM: {memoryUsage.totalMB} MB ({memoryUsage.processCount} procs)
+        </Typography>
+      )}
+      <FormControl fullWidth variant="standard" margin="dense">
+        <InputLabel id="memory-limit-select-label">Tab RAM Limit</InputLabel>
+        <Select
+          labelId="memory-limit-select-label"
+          label="Tab RAM Limit"
+          value={String(memoryLimit)}
+          onChange={handleMemoryLimitChange}
+        >
+          <MenuItem value="256">256 MB</MenuItem>
+          <MenuItem value="512">512 MB (Default)</MenuItem>
+          <MenuItem value="1024">1024 MB</MenuItem>
+          <MenuItem value="0">Unlimited</MenuItem>
+        </Select>
+        {memoryLimitChanged && (
+          <FormHelperText sx={{ color: "primary.main" }}>
+            * Restart to apply change
+          </FormHelperText>
+        )}
+      </FormControl>
+      <Button
+        onClick={handleFreeMemory}
+        fullWidth
+        variant="outlined"
+        size="small"
+      >
+        {freeingMemory ? (
+          <CircularProgress size={20} />
+        ) : (
+          "Free RAM & Hibernate Tabs"
+        )}
+      </Button>
+      {freeMemoryNote && (
+        <Typography variant="caption" color="primary.main" textAlign="center">
+          {freeMemoryNote}
+        </Typography>
+      )}
+    </Stack>
+  );
+
   const otherSettings = (
     <Stack spacing={1}>
       <FormGroup>
@@ -366,6 +460,9 @@ export function Settings({ open, onClose }: SettingsProps) {
         <Divider sx={{ mb: 2 }} />
         <DialogContentText>Streaming</DialogContentText>
         {streamingSettings}
+        <Divider sx={{ mb: 2 }} />
+        <DialogContentText>Memory</DialogContentText>
+        {memorySettings}
         <Divider sx={{ mb: 2 }} />
         <DialogContentText>Other</DialogContentText>
         {otherSettings}

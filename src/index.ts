@@ -1,8 +1,8 @@
 import os from "os";
+import Store from "electron-store";
 import {
   app,
   BrowserWindow,
-  components,
   session,
   shell,
   ipcMain,
@@ -17,6 +17,22 @@ import { getSavedBounds, saveWindowBounds } from "./bounds";
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
+
+const appSettingsStore = new Store<{ memoryLimitMB: number }>({
+  name: "kenku-performance",
+  defaults: { memoryLimitMB: 512 },
+});
+
+// Apply Chromium/V8 audio stability and RAM control flags before app is ready
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+const initialMemoryLimitMB = appSettingsStore.get("memoryLimitMB");
+if (initialMemoryLimitMB > 0) {
+  app.commandLine.appendSwitch(
+    "js-flags",
+    `--max-old-space-size=${initialMemoryLimitMB}`
+  );
+}
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 let window: BrowserWindow | null = null;
@@ -39,6 +55,7 @@ const createWindow = (): BrowserWindow => {
     height: 600,
     webPreferences: {
       preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
+      backgroundThrottling: false,
     },
     titleBarStyle: "hidden",
     trafficLightPosition: { x: 16, y: 18 },
@@ -104,7 +121,7 @@ if (!hasSingleInstanceLock) {
 } else {
   // Workaround to allow for webpack support with widevine
   // https://github.com/castlabs/electron-releases/issues/116
-  const widevine = components;
+  const widevine = (require("electron") as any).components;
 
   // This method will be called when Electron has finished
   // initialization and is ready to create browser windows.
@@ -113,9 +130,11 @@ if (!hasSingleInstanceLock) {
     let hasWidevineError = false;
 
     try {
-      // Wait for widevine to load
-      await widevine.whenReady();
-      console.log("components ready:", components.status());
+      // Wait for widevine to load (only available on Castlabs Electron builds)
+      if (widevine && typeof (widevine as any).whenReady === "function") {
+        await (widevine as any).whenReady();
+        console.log("components ready:", widevine.status());
+      }
     } catch (e) {
       hasWidevineError = true;
       console.error("components failed to load:", JSON.stringify(e, null, 2));
@@ -175,5 +194,30 @@ if (!hasSingleInstanceLock) {
     await session.defaultSession.clearStorageData({
       storages: ["cookies", "shadercache", "cachestorage"],
     });
+  });
+
+  ipcMain.handle("FREE_MEMORY", async () => {
+    await session.defaultSession.clearCache();
+    await session.defaultSession.clearCodeCaches({});
+  });
+
+  ipcMain.handle("GET_MEMORY_USAGE", () => {
+    const metrics = app.getAppMetrics();
+    const totalKB = metrics.reduce(
+      (sum, m) => sum + (m.memory?.workingSetSize || 0),
+      0
+    );
+    return {
+      totalMB: Math.round(totalKB / 1024),
+      processCount: metrics.length,
+    };
+  });
+
+  ipcMain.on("GET_MEMORY_LIMIT", (event) => {
+    event.returnValue = appSettingsStore.get("memoryLimitMB");
+  });
+
+  ipcMain.on("SET_MEMORY_LIMIT", (_, limitMB: number) => {
+    appSettingsStore.set("memoryLimitMB", limitMB);
   });
 }
